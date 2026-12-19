@@ -89,7 +89,6 @@ func (hlr *HistogramLogReader) NextIntervalHistogramWithRange(rangeStartTimeSec,
 
 func (hlr *HistogramLogReader) decodeNextIntervalHistogram() (histogram *Histogram, err error) {
 	var line string
-	var tag = ""
 	var logTimeStampInSec float64
 	var intervalLengthSec float64
 	for {
@@ -129,6 +128,7 @@ func (hlr *HistogramLogReader) decodeNextIntervalHistogram() (histogram *Histogr
 			continue
 		}
 
+		var tag string
 		if strings.HasPrefix(line, "Tag=") {
 			commaPos := strings.Index(line, ",")
 			// A "Tag=" line with no comma is malformed; line[4:commaPos] would be
@@ -154,10 +154,9 @@ func (hlr *HistogramLogReader) decodeNextIntervalHistogram() (histogram *Histogr
 			}
 			cpayload := matchRes[4]
 
-			// No explicit start time noted. Use 1st observed time:
-
+			// Without a StartTime header, use the first absolute timestamp.
 			if !hlr.observedStartTime {
-				hlr.startTimeSec = logTimeStampInSec
+				hlr.startTimeSec = logTimeStampInSec + hlr.baseTimeSec
 				hlr.observedStartTime = true
 			}
 
@@ -176,23 +175,21 @@ func (hlr *HistogramLogReader) decodeNextIntervalHistogram() (histogram *Histogr
 			}
 
 			absoluteStartTimeStampSec := logTimeStampInSec + hlr.baseTimeSec
-			offsetStartTimeStampSec := absoluteStartTimeStampSec + hlr.startTimeSec
 
 			// Timestamp length is expected to be in seconds
 			absoluteEndTimeStampSec := absoluteStartTimeStampSec + intervalLengthSec
 
-			var startTimeStampToCheckRangeOn float64
-			if hlr.absolute {
-				startTimeStampToCheckRangeOn = absoluteStartTimeStampSec
-			} else {
-				startTimeStampToCheckRangeOn = offsetStartTimeStampSec
+			start := absoluteStartTimeStampSec
+			if !hlr.absolute {
+				// The log writer emits six fractional digits. Subtract in
+				// microseconds so an exact range boundary such as 0.1s
+				// survives cancellation between two epoch timestamps.
+				start = (math.Round(start*1e6) - math.Round(hlr.startTimeSec*1e6)) / 1e6
 			}
-
-			if startTimeStampToCheckRangeOn < hlr.rangeStartTimeSec {
+			if start < hlr.rangeStartTimeSec {
 				continue
 			}
-
-			if startTimeStampToCheckRangeOn > hlr.rangeEndTimeSec {
+			if start > hlr.rangeEndTimeSec {
 				return
 			}
 			histogram, err = Decode([]byte(cpayload))
