@@ -178,3 +178,40 @@ func TestHistogramLogReader_tagged_log(t *testing.T) {
 	}
 	assert.Equal(t, 42, count)
 }
+
+func TestHistogramLogReaderRange(t *testing.T) {
+	const epoch = 1_700_000_000_000
+	for _, base := range []int64{0, epoch} {
+		var buf bytes.Buffer
+		w := NewHistogramLogWriter(&buf)
+		if base != 0 {
+			w.SetBaseTime(base)
+			assert.NoError(t, w.OutputBaseTime(base))
+		}
+		for i, tag := range []string{"skipped", ""} {
+			h := New(1, 1000, 3)
+			h.SetTag(tag)
+			h.SetStartTimeMs(epoch + 1 + int64(i)*100)
+			h.SetEndTimeMs(h.StartTimeMs() + 100)
+			assert.NoError(t, h.RecordValue(int64(i+1)))
+			assert.NoError(t, w.OutputIntervalHistogram(h))
+		}
+
+		// Without a StartTime header, offsets are relative to the first interval.
+		for _, absolute := range []bool{true, false} {
+			r := NewHistogramLogReader(bytes.NewReader(buf.Bytes()))
+			start := 0.1
+			if absolute {
+				start = float64(epoch+101) / 1000
+			}
+			h, err := r.NextIntervalHistogramWithRange(start, start, absolute)
+			if err != nil || h == nil {
+				t.Errorf("base=%d absolute=%t: expected second interval, got %v, %v", base, absolute, h, err)
+				continue
+			}
+			assert.Equal(t, int64(epoch+101), h.StartTimeMs())
+			assert.Equal(t, int64(2), h.Max())
+			assert.Empty(t, h.Tag())
+		}
+	}
+}
